@@ -338,7 +338,7 @@ body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,san
 
 <div id="loading-screen">
   <div class="spinner"></div>
-  <div style="font-size:13px;color:#5e5c78">Conectando con <span class="brand-name">Casino Tique</span>...</div>
+  <div style="font-size:13px;color:#5e5c78">Conectando...</div>
 </div>
 
 <div id="login-screen">
@@ -479,10 +479,20 @@ function aplicarMarca(){
   document.getElementById('logo-login').src=c.logoLogin||LOGO_TIQUE.login;
   document.getElementById('logo-pass').src=c.logoLogin||LOGO_TIQUE.pass;
   document.getElementById('logo-top').src=c.logoMini||LOGO_TIQUE.top;
-  document.getElementById('logo-pass').alt=document.getElementById('logo-login').alt=c.nombre;
+  document.getElementById('logo-pass').alt=c.nombre;
+  const f=document.getElementById('logo-login-fc');if(f)f.style.display='none';
   const th=document.querySelector('meta[name="theme-color"]');if(th&&a)th.content='#0f0f14';
 }
-aplicarMarca();
+function marcaNeutra(){
+  const r=document.documentElement.style;['--purple','--purple-dark','--purple-glow'].forEach(v=>r.removeProperty(v));
+  document.title='Control de Cortes';
+  const m=document.querySelector('meta[name="apple-mobile-web-app-title"]');if(m)m.content='Control de Cortes';
+  const l=document.getElementById('logo-login');l.src=LOGO_TIQUE.login;l.alt='Casino Tique';l.style.width='84px';
+  let f=document.getElementById('logo-login-fc');
+  if(!f){f=document.createElement('img');f.id='logo-login-fc';f.alt='Casino First Class';f.style.cssText='width:84px;height:auto;border-radius:8px';l.parentNode.style.cssText+=';display:flex;gap:14px;justify-content:center;align-items:center';l.style.margin='0';l.parentNode.appendChild(f);}
+  f.src=CASINOS.firstclass.logoLogin;f.style.display='';
+}
+marcaNeutra();
 const ts=()=>firebase.firestore.FieldValue.serverTimestamp();
 
 const ROLE_LBL={admin:'Administrador',cajera:'Cajera',bovedista:'Bovedista',supervisor:'Supervisor',gerente:'Gerente'};
@@ -537,25 +547,33 @@ window.doLogin=async function(){
   const pass=document.getElementById('login-pass').value;
   const err=document.getElementById('login-error');
   if(!username||!pass){err.style.display='block';err.textContent='Ingresa usuario y contraseña.';return}
-  let snap;
-  try{
-    snap=await db.collection('usuarios').get();
-  }catch(e){
+  // Una sola entrada: se busca usuario+contraseña en todos los casinos y se entra al que corresponda
+  const keys=Object.keys(CASINOS);
+  const res=await Promise.allSettled(keys.map(k=>dbs[k].collection('usuarios').where('username','==',username).get()));
+  const hallados=[];
+  res.forEach((r,i)=>{if(r.status==='fulfilled')r.value.forEach(d=>{const u=d.data();if(u.pass===pass&&u.activo!==false)hallados.push({key:keys[i],id:d.id,data:u});});});
+  if(!hallados.length){
     err.style.display='block';
-    if(e.code==='permission-denied'||e.message?.includes('permission')){
-      err.textContent='Error de permisos en Firestore. Revisa las reglas en Firebase Console.';
-    } else {
-      err.textContent='Error de conexión: '+e.message;
-    }
-    console.error('doLogin error:',e);
+    const fallo=res.filter(r=>r.status==='rejected');
+    if(fallo.length===keys.length){
+      console.error('doLogin error:',fallo[0].reason);
+      err.textContent=(fallo[0].reason?.code==='permission-denied')?'Error de permisos en Firestore. Revisa las reglas en Firebase Console.':'Error de conexión: '+(fallo[0].reason?.message||'');
+    }else err.textContent='Usuario o contraseña incorrectos.';
     return;
   }
-  let userData=null,userId=null;
-  snap.forEach(d=>{const u=d.data();if(u.username?.toLowerCase()===username&&u.pass===pass&&u.activo!==false){userData=u;userId=d.id;}});
-  if(!userData){err.style.display='block';err.textContent='Usuario o contraseña incorrectos.';return}
+  let sel=hallados[0];
+  if(hallados.length>1){
+    let ult=null;try{ult=localStorage.getItem('ultimoCasino')}catch(e){}
+    sel=hallados.find(x=>x.key===ult)||hallados.find(x=>x.key==='tique')||hallados[0];
+  }
+  casinoKey=sel.key;db=dbs[casinoKey];
+  try{localStorage.setItem('ultimoCasino',casinoKey)}catch(e){}
+  const userData=sel.data,userId=sel.id;
+  const otro=hallados.find(x=>x.key!==sel.key);
   err.style.display='none';
   currentUser={id:userId,...userData};
-  await buscarOtroCasino();
+  otroCasinoUserId=otro?otro.id:null;
+  aplicarMarca();
   if(userData.primerAcceso){document.getElementById('login-screen').style.display='none';document.getElementById('change-pass-screen').style.display='flex';return;}
   entrarAlSistema();
 }
@@ -608,6 +626,7 @@ window.cambiarCasino=async function(){
     filtroTipo='hoy';filtroDia=hoy();filtroDesde=hoy();filtroHasta=hoy();filtroCajera='';filtroEstado='';adminTab='resumen';gerenteTab='cortes';
     currentUser={id:otroCasinoUserId,...u};
     otroCasinoUserId=previo.id;
+    try{localStorage.setItem('ultimoCasino',casinoKey)}catch(e){}
     aplicarMarca();
     entrarAlSistema();
   }catch(e){alert('No se pudo cambiar de casino: '+e.message)}
@@ -625,6 +644,7 @@ function entrarAlSistema(){
 window.doLogout=function(){
   if(unsubscribe){unsubscribe();unsubscribe=null;}
   currentUser=null;cortesCache=[];usuariosCache=[];otroCasinoUserId=null;
+  casinoKey='tique';db=dbs.tique;marcaNeutra();
   document.getElementById('login-screen').style.display='flex';
   document.getElementById('app-screen').style.display='none';
   document.getElementById('login-pass').value='';document.getElementById('login-user').value='';
